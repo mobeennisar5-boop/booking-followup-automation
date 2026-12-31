@@ -1,5 +1,6 @@
 // Booking page. Talks to two n8n webhooks: free-times and book.
-const WAIT_MS = 15000;
+// Google can be slow, and a booking needs several steps, so it gets more time.
+const WAIT_MS = { 'free-times': 25000, book: 60000 };
 const $ = (id) => document.getElementById(id);
 const fields = ['customer_name', 'email', 'phone'];
 const fieldForCode = { bad_name: 'customer_name', bad_email: 'email', not_allowed: 'email', too_many: 'email', bad_phone: 'phone' };
@@ -9,7 +10,7 @@ let shownDates = '';
 
 async function ask(path, data) {
   const stop = new AbortController();
-  const timer = setTimeout(() => stop.abort(), WAIT_MS);
+  const timer = setTimeout(() => stop.abort(), WAIT_MS[path]);
   try {
     // A plain form post: the browser sends it without an extra "may I?" request.
     const answer = await fetch(`${window.BOOKING_CONFIG.n8n}/webhook/${path}`, {
@@ -138,7 +139,7 @@ $('form').addEventListener('submit', async (event) => {
   if (!check()) return;
   sending = true;
   $('book').disabled = true;
-  $('book').textContent = 'Booking…';
+  $('book').textContent = 'Booking, please wait…';
   const date = picked('date');
   try {
     const answer = await ask('book', {
