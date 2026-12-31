@@ -7,6 +7,7 @@ const fieldForCode = { bad_name: 'customer_name', bad_email: 'email', not_allowe
 let asked = 0; // number of the newest free-times request, so a late old answer is ignored
 let sending = false;
 let shownDates = '';
+let timesByDate = {}; // free times of every day, so changing the day needs no new request
 
 async function ask(path, data) {
   const stop = new AbortController();
@@ -110,6 +111,7 @@ async function load(date) {
     const answer = await ask('free-times', { date });
     if (mine !== asked) return;
     if (!answer.ok) throw new Error(answer.message);
+    timesByDate = answer.data.times_by_date || {};
     const { dates, times, business_name, service_name, slot_minutes } = answer.data;
     $('card-title').textContent = `${service_name} at ${business_name}`;
     $('lead').textContent = `${service_name}, ${slot_minutes} minutes. You get an email as soon as it is booked.`;
@@ -194,7 +196,14 @@ $('form').addEventListener('submit', async (event) => {
   }
 });
 
-$('days').addEventListener('change', () => { $('message').textContent = ''; load(picked('date')); });
+$('days').addEventListener('change', () => {
+  $('message').textContent = '';
+  const date = picked('date');
+  if (timesByDate[date]) {
+    asked += 1; // an older request must not overwrite this choice
+    showTimes(timesByDate[date]);
+  } else load(date);
+});
 $('times').addEventListener('change', () => { $('message').textContent = ''; fillCard(); });
 $('customer_name').addEventListener('input', fillCard);
 fields.forEach((field) => $(field).addEventListener('input', () => setWrong(field, '')));
