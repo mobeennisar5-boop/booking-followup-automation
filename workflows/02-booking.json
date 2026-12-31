@@ -1,0 +1,983 @@
+{
+  "name": "02 Booking",
+  "nodes": [
+    {
+      "id": "note-60-40",
+      "name": "Note -60 -40",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -60,
+        -40
+      ],
+      "parameters": {
+        "content": "## 02 Booking\nSaves the booking first, then reads the Sheet again. The first row for a time wins, so two people can never hold the same time.",
+        "width": 620,
+        "height": 140
+      }
+    },
+    {
+      "id": "customer-presses-book",
+      "name": "Customer presses Book",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        200
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "book",
+        "responseMode": "responseNode",
+        "options": {
+          "allowedOrigins": "https://mobeennisar5-boop.github.io"
+        }
+      },
+      "webhookId": "booking-followup-book"
+    },
+    {
+      "id": "read-settings",
+      "name": "Read Settings",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        220,
+        200
+      ],
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "PUT-YOUR-SHEET-ID-HERE"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Settings"
+        },
+        "options": {}
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": null,
+          "name": "Google Sheets account"
+        }
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "id": "read-bookings",
+      "name": "Read Bookings",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        440,
+        200
+      ],
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "PUT-YOUR-SHEET-ID-HERE"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Bookings"
+        },
+        "options": {}
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": null,
+          "name": "Google Sheets account"
+        }
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "id": "check-the-request",
+      "name": "Check the request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        200
+      ],
+      "parameters": {
+        "jsCode": "// Reads the Settings tab and checks every value.\nconst DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];\nconst TEXT_SETTINGS = ['business_name', 'service_name', 'timezone', 'staff_email', 'manager_email', 'owner_email',\n  'demo_mode', 'confirm_text', 'reminder_text', 'book_again_text'];\nconst NUMBER_SETTINGS = ['slot_minutes', 'min_notice_hours', 'max_days_ahead', 'staff_reminder_hours', 'manager_alert_hours'];\n\nfunction splitList(text) {\n  return String(text || '').split(',').map((part) => part.trim()).filter(Boolean);\n}\n\nfunction readTime(text) {\n  const m = /^(\\d{1,2}):(\\d{2})(?::\\d{2})?\\s*(am|pm)?$/i.exec(String(text).trim());\n  if (!m) return null;\n  let hour = Number(m[1]);\n  if (m[3]) hour = (hour % 12) + (m[3].toLowerCase() === 'pm' ? 12 : 0);\n  if (hour > 23 || Number(m[2]) > 59) return null;\n  return String(hour).padStart(2, '0') + ':' + m[2];\n}\n\nfunction parseSettings(rows) {\n  const raw = {};\n  for (const row of rows) {\n    if (row && row.setting) raw[String(row.setting).trim()] = String(row.value ?? '').trim();\n  }\n  const need = (name) => {\n    if (!raw[name]) throw new Error(`Setting ${name} is missing`);\n    return raw[name];\n  };\n  const settings = {};\n  for (const name of TEXT_SETTINGS) settings[name] = need(name);\n  for (const name of NUMBER_SETTINGS) {\n    const value = Number(need(name));\n    if (!Number.isFinite(value) || value < 0 || (name === 'slot_minutes' && value < 5)) {\n      throw new Error(`Setting ${name} is not a correct number`);\n    }\n    settings[name] = value;\n  }\n  for (const name of ['open_time', 'close_time']) {\n    settings[name] = readTime(need(name));\n    if (!settings[name]) throw new Error(`Setting ${name} is not a time like 09:00`);\n  }\n  settings.open_days = splitList(need('open_days')).map((day) => {\n    const name = day.slice(0, 1).toUpperCase() + day.slice(1, 3).toLowerCase();\n    if (!DAY_NAMES.includes(name)) throw new Error(`Setting open_days has an unknown day: ${day}`);\n    return name;\n  });\n  settings.demo_mode = settings.demo_mode.toLowerCase() !== 'no';\n  settings.closed_dates = splitList(raw.closed_dates);\n  settings.allowed_emails = splitList(raw.allowed_emails).map((email) => email.toLowerCase());\n  return settings;\n}\n\nif (typeof module !== 'undefined') module.exports = { DAY_NAMES, parseSettings };\n\n// Free times, booking checks and the \"who was first\" check.\n// All dates and times are local to the business, written like 2027-01-11 10:30.\nif (typeof require === 'function' && typeof DAY_NAMES === 'undefined') {\n  globalThis.DAY_NAMES = require('./settings.js').DAY_NAMES;\n}\nconst HOLDS_A_TIME = ['checking', 'booked', 'confirmed'];\n\nfunction toMinutes(local) {\n  const m = /^(\\d{4})-(\\d{2})-(\\d{2})(?: (\\d{2}):(\\d{2}))?$/.exec(String(local || ''));\n  if (!m) return null;\n  const date = new Date(Date.UTC(m[1], m[2] - 1, m[3], m[4] || 0, m[5] || 0));\n  if (date.getUTCMonth() !== m[2] - 1 || date.getUTCDate() !== Number(m[3])) return null;\n  return date.getTime() / 60000;\n}\n\nfunction clock(minutes) {\n  return String(Math.floor(minutes / 60)).padStart(2, '0') + ':' + String(minutes % 60).padStart(2, '0');\n}\n\nfunction isOpenDate(settings, date, now) {\n  const day = toMinutes(date);\n  if (day === null) return false;\n  const daysAhead = (day - toMinutes(String(now).slice(0, 10))) / 1440;\n  return daysAhead >= 0 && daysAhead <= settings.max_days_ahead\n    && settings.open_days.includes(DAY_NAMES[new Date(day * 60000).getUTCDay()])\n    && !settings.closed_dates.includes(date);\n}\n\nfunction bookingDates(settings, now) {\n  const today = toMinutes(String(now).slice(0, 10));\n  const dates = [];\n  for (let i = 0; i <= settings.max_days_ahead; i++) {\n    const date = new Date((today + i * 1440) * 60000).toISOString().slice(0, 10);\n    if (isOpenDate(settings, date, now)) dates.push(date);\n  }\n  return dates;\n}\n\n// Two times clash when they are closer together than one appointment.\nfunction clashes(settings, booking, date, time) {\n  return HOLDS_A_TIME.includes(booking.status) && booking.date === date\n    && Math.abs(toMinutes(`${date} ${booking.start_time}`) - toMinutes(`${date} ${time}`)) < settings.slot_minutes;\n}\n\nfunction possibleTimes(settings, date, now) {\n  if (!isOpenDate(settings, date, now)) return [];\n  const [open, close] = [settings.open_time, settings.close_time].map((t) => toMinutes(`2000-01-01 ${t}`) - toMinutes('2000-01-01'));\n  const earliest = toMinutes(now) + settings.min_notice_hours * 60;\n  const times = [];\n  for (let t = open; t + settings.slot_minutes <= close; t += settings.slot_minutes) {\n    if (toMinutes(date) + t >= earliest) times.push(clock(t));\n  }\n  return times;\n}\n\nfunction freeTimes(settings, bookings, date, now) {\n  return possibleTimes(settings, date, now).filter((time) => !bookings.some((b) => clashes(settings, b, date, time)));\n}\n\nfunction isAllowedEmail(settings, email) {\n  if (!settings.demo_mode) return true;\n  const plain = email.replace(/\\+[^@]*@/, '@');\n  return settings.allowed_emails.includes(email) || settings.allowed_emails.includes(plain);\n}\n\nfunction validateBooking(input, settings, bookings, now) {\n  const text = (name) => String((input && input[name]) ?? '').trim();\n  const clean = {\n    customer_name: text('customer_name'), email: text('email').toLowerCase(), phone: text('phone'),\n    date: text('date'), start_time: text('start_time'),\n  };\n  const no = (code, message) => ({ ok: false, code, message });\n  const digits = clean.phone.replace(/[\\s()+-]/g, '');\n\n  if (!clean.customer_name || clean.customer_name.length > 80) return no('bad_name', 'Please write your name.');\n  if (!/^[^\\s@,]+@[^\\s@,]+\\.[^\\s@,]+$/.test(clean.email) || clean.email.length > 120) return no('bad_email', 'Please check your email address.');\n  if (!/^\\d{7,15}$/.test(digits)) return no('bad_phone', 'Please check your phone number.');\n  if (!isAllowedEmail(settings, clean.email)) return no('not_allowed', 'This is a demo, so only test emails can book.');\n\n  const clash = bookings.find((b) => clashes(settings, b, clean.date, clean.start_time));\n  if (clash && String(clash.email).toLowerCase() === clean.email) return no('already_yours', 'You already have this time.');\n  if (clash) return no('taken', 'Someone just took this time. Please pick another one.');\n  if (!possibleTimes(settings, clean.date, now).includes(clean.start_time)) return no('bad_time', 'This time is not available. Please pick another one.');\n\n  const future = bookings.filter((b) => HOLDS_A_TIME.includes(b.status)\n    && String(b.email).toLowerCase() === clean.email && toMinutes(`${b.date} ${b.start_time}`) > toMinutes(now));\n  if (future.length >= 3) return no('too_many', 'You already have three bookings. Please cancel one first.');\n\n  return { ok: true, code: 'ok', message: '', clean: { ...clean, phone: digits } };\n}\n\n// Run after the row is saved. The first row in the Sheet for a time wins it.\nfunction pickWinner(bookings, bookingId) {\n  const mine = bookings.find((b) => b.booking_id === bookingId);\n  if (!mine) return 'missing';\n  const first = bookings.find((b) => HOLDS_A_TIME.includes(b.status) && b.date === mine.date && b.start_time === mine.start_time);\n  return first === mine ? 'won' : 'lost';\n}\n\nif (typeof module !== 'undefined') module.exports = { freeTimes, bookingDates, validateBooking, pickWinner, toMinutes };\n\n// ---- This workflow ----\nconst settings = parseSettings($('Read Settings').all().map((i) => i.json));\nconst bookings = $('Read Bookings').all().map((i) => i.json).filter((b) => b.booking_id);\nconst now = $now.setZone(settings.timezone).toFormat('yyyy-MM-dd HH:mm');\nconst result = validateBooking($('Customer presses Book').first().json.body, settings, bookings, now);\nreturn [{ json: { ...result, now, timezone: settings.timezone } }];"
+      }
+    },
+    {
+      "id": "request-is-fine-",
+      "name": "Request is fine?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        880,
+        200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "Request is fine?-1",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "say-what-is-wrong",
+      "name": "Say what is wrong",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1100,
+        380
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: false, code: $json.code, message: $json.message, data: {} }) }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "make-random-codes",
+      "name": "Make random codes",
+      "type": "n8n-nodes-base.crypto",
+      "typeVersion": 1,
+      "position": [
+        1100,
+        100
+      ],
+      "parameters": {
+        "action": "generate",
+        "dataPropertyName": "random",
+        "encodingType": "hex",
+        "stringLength": 60
+      }
+    },
+    {
+      "id": "make-the-row",
+      "name": "Make the row",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        100
+      ],
+      "parameters": {
+        "jsCode": "const { random, clean, now } = $input.first().json;\nreturn [{ json: {\n  booking_id: 'B-' + random.slice(48), created_at: now,\n  customer_name: clean.customer_name, email: clean.email, phone: clean.phone, date: clean.date, start_time: clean.start_time,\n  status: 'checking', attendance: '', attendance_at: '', customer_token: random.slice(0, 48),\n  calendar_event_id: '', confirmation_sent: '', reminder_sent: '', book_again_sent: '',\n} }];"
+      }
+    },
+    {
+      "id": "save-the-row",
+      "name": "Save the row",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1540,
+        100
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "PUT-YOUR-SHEET-ID-HERE"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Bookings"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {
+          "cellFormat": "RAW",
+          "useAppend": true,
+          "handlingExtraData": "error"
+        }
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": null,
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "id": "read-bookings-again",
+      "name": "Read Bookings again",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1760,
+        100
+      ],
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "PUT-YOUR-SHEET-ID-HERE"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Bookings"
+        },
+        "options": {}
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": null,
+          "name": "Google Sheets account"
+        }
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "id": "who-was-first-",
+      "name": "Who was first?",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1980,
+        100
+      ],
+      "parameters": {
+        "jsCode": "// Reads the Settings tab and checks every value.\nconst DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];\nconst TEXT_SETTINGS = ['business_name', 'service_name', 'timezone', 'staff_email', 'manager_email', 'owner_email',\n  'demo_mode', 'confirm_text', 'reminder_text', 'book_again_text'];\nconst NUMBER_SETTINGS = ['slot_minutes', 'min_notice_hours', 'max_days_ahead', 'staff_reminder_hours', 'manager_alert_hours'];\n\nfunction splitList(text) {\n  return String(text || '').split(',').map((part) => part.trim()).filter(Boolean);\n}\n\nfunction readTime(text) {\n  const m = /^(\\d{1,2}):(\\d{2})(?::\\d{2})?\\s*(am|pm)?$/i.exec(String(text).trim());\n  if (!m) return null;\n  let hour = Number(m[1]);\n  if (m[3]) hour = (hour % 12) + (m[3].toLowerCase() === 'pm' ? 12 : 0);\n  if (hour > 23 || Number(m[2]) > 59) return null;\n  return String(hour).padStart(2, '0') + ':' + m[2];\n}\n\nfunction parseSettings(rows) {\n  const raw = {};\n  for (const row of rows) {\n    if (row && row.setting) raw[String(row.setting).trim()] = String(row.value ?? '').trim();\n  }\n  const need = (name) => {\n    if (!raw[name]) throw new Error(`Setting ${name} is missing`);\n    return raw[name];\n  };\n  const settings = {};\n  for (const name of TEXT_SETTINGS) settings[name] = need(name);\n  for (const name of NUMBER_SETTINGS) {\n    const value = Number(need(name));\n    if (!Number.isFinite(value) || value < 0 || (name === 'slot_minutes' && value < 5)) {\n      throw new Error(`Setting ${name} is not a correct number`);\n    }\n    settings[name] = value;\n  }\n  for (const name of ['open_time', 'close_time']) {\n    settings[name] = readTime(need(name));\n    if (!settings[name]) throw new Error(`Setting ${name} is not a time like 09:00`);\n  }\n  settings.open_days = splitList(need('open_days')).map((day) => {\n    const name = day.slice(0, 1).toUpperCase() + day.slice(1, 3).toLowerCase();\n    if (!DAY_NAMES.includes(name)) throw new Error(`Setting open_days has an unknown day: ${day}`);\n    return name;\n  });\n  settings.demo_mode = settings.demo_mode.toLowerCase() !== 'no';\n  settings.closed_dates = splitList(raw.closed_dates);\n  settings.allowed_emails = splitList(raw.allowed_emails).map((email) => email.toLowerCase());\n  return settings;\n}\n\nif (typeof module !== 'undefined') module.exports = { DAY_NAMES, parseSettings };\n\n// Free times, booking checks and the \"who was first\" check.\n// All dates and times are local to the business, written like 2027-01-11 10:30.\nif (typeof require === 'function' && typeof DAY_NAMES === 'undefined') {\n  globalThis.DAY_NAMES = require('./settings.js').DAY_NAMES;\n}\nconst HOLDS_A_TIME = ['checking', 'booked', 'confirmed'];\n\nfunction toMinutes(local) {\n  const m = /^(\\d{4})-(\\d{2})-(\\d{2})(?: (\\d{2}):(\\d{2}))?$/.exec(String(local || ''));\n  if (!m) return null;\n  const date = new Date(Date.UTC(m[1], m[2] - 1, m[3], m[4] || 0, m[5] || 0));\n  if (date.getUTCMonth() !== m[2] - 1 || date.getUTCDate() !== Number(m[3])) return null;\n  return date.getTime() / 60000;\n}\n\nfunction clock(minutes) {\n  return String(Math.floor(minutes / 60)).padStart(2, '0') + ':' + String(minutes % 60).padStart(2, '0');\n}\n\nfunction isOpenDate(settings, date, now) {\n  const day = toMinutes(date);\n  if (day === null) return false;\n  const daysAhead = (day - toMinutes(String(now).slice(0, 10))) / 1440;\n  return daysAhead >= 0 && daysAhead <= settings.max_days_ahead\n    && settings.open_days.includes(DAY_NAMES[new Date(day * 60000).getUTCDay()])\n    && !settings.closed_dates.includes(date);\n}\n\nfunction bookingDates(settings, now) {\n  const today = toMinutes(String(now).slice(0, 10));\n  const dates = [];\n  for (let i = 0; i <= settings.max_days_ahead; i++) {\n    const date = new Date((today + i * 1440) * 60000).toISOString().slice(0, 10);\n    if (isOpenDate(settings, date, now)) dates.push(date);\n  }\n  return dates;\n}\n\n// Two times clash when they are closer together than one appointment.\nfunction clashes(settings, booking, date, time) {\n  return HOLDS_A_TIME.includes(booking.status) && booking.date === date\n    && Math.abs(toMinutes(`${date} ${booking.start_time}`) - toMinutes(`${date} ${time}`)) < settings.slot_minutes;\n}\n\nfunction possibleTimes(settings, date, now) {\n  if (!isOpenDate(settings, date, now)) return [];\n  const [open, close] = [settings.open_time, settings.close_time].map((t) => toMinutes(`2000-01-01 ${t}`) - toMinutes('2000-01-01'));\n  const earliest = toMinutes(now) + settings.min_notice_hours * 60;\n  const times = [];\n  for (let t = open; t + settings.slot_minutes <= close; t += settings.slot_minutes) {\n    if (toMinutes(date) + t >= earliest) times.push(clock(t));\n  }\n  return times;\n}\n\nfunction freeTimes(settings, bookings, date, now) {\n  return possibleTimes(settings, date, now).filter((time) => !bookings.some((b) => clashes(settings, b, date, time)));\n}\n\nfunction isAllowedEmail(settings, email) {\n  if (!settings.demo_mode) return true;\n  const plain = email.replace(/\\+[^@]*@/, '@');\n  return settings.allowed_emails.includes(email) || settings.allowed_emails.includes(plain);\n}\n\nfunction validateBooking(input, settings, bookings, now) {\n  const text = (name) => String((input && input[name]) ?? '').trim();\n  const clean = {\n    customer_name: text('customer_name'), email: text('email').toLowerCase(), phone: text('phone'),\n    date: text('date'), start_time: text('start_time'),\n  };\n  const no = (code, message) => ({ ok: false, code, message });\n  const digits = clean.phone.replace(/[\\s()+-]/g, '');\n\n  if (!clean.customer_name || clean.customer_name.length > 80) return no('bad_name', 'Please write your name.');\n  if (!/^[^\\s@,]+@[^\\s@,]+\\.[^\\s@,]+$/.test(clean.email) || clean.email.length > 120) return no('bad_email', 'Please check your email address.');\n  if (!/^\\d{7,15}$/.test(digits)) return no('bad_phone', 'Please check your phone number.');\n  if (!isAllowedEmail(settings, clean.email)) return no('not_allowed', 'This is a demo, so only test emails can book.');\n\n  const clash = bookings.find((b) => clashes(settings, b, clean.date, clean.start_time));\n  if (clash && String(clash.email).toLowerCase() === clean.email) return no('already_yours', 'You already have this time.');\n  if (clash) return no('taken', 'Someone just took this time. Please pick another one.');\n  if (!possibleTimes(settings, clean.date, now).includes(clean.start_time)) return no('bad_time', 'This time is not available. Please pick another one.');\n\n  const future = bookings.filter((b) => HOLDS_A_TIME.includes(b.status)\n    && String(b.email).toLowerCase() === clean.email && toMinutes(`${b.date} ${b.start_time}`) > toMinutes(now));\n  if (future.length >= 3) return no('too_many', 'You already have three bookings. Please cancel one first.');\n\n  return { ok: true, code: 'ok', message: '', clean: { ...clean, phone: digits } };\n}\n\n// Run after the row is saved. The first row in the Sheet for a time wins it.\nfunction pickWinner(bookings, bookingId) {\n  const mine = bookings.find((b) => b.booking_id === bookingId);\n  if (!mine) return 'missing';\n  const first = bookings.find((b) => HOLDS_A_TIME.includes(b.status) && b.date === mine.date && b.start_time === mine.start_time);\n  return first === mine ? 'won' : 'lost';\n}\n\nif (typeof module !== 'undefined') module.exports = { freeTimes, bookingDates, validateBooking, pickWinner, toMinutes };\n\n// ---- This workflow ----\nconst booking = $('Make the row').first().json;\nconst result = pickWinner($input.all().map((i) => i.json).filter((b) => b.booking_id), booking.booking_id);\nconst answers = {\n  lost: ['taken', 'Someone just took this time. Please pick another one.'],\n  missing: ['try_again', 'Your booking was not saved. Please try again.'],\n};\nconst [code, message] = answers[result] || ['ok', 'Booked. Please check your email.'];\nreturn [{ json: { won: result === 'won', code, message, booking } }];"
+      }
+    },
+    {
+      "id": "did-this-one-win-",
+      "name": "Did this one win?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2200,
+        100
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "Did this one win?-1",
+              "leftValue": "={{ $json.won }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "say-time-was-taken",
+      "name": "Say time was taken",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        2420,
+        300
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: false, code: $json.code, message: $json.message, data: {} }) }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "mark-as-rejected",
+      "name": "Mark as rejected",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        2640,
+        300
+      ],
+      "parameters": {
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "PUT-YOUR-SHEET-ID-HERE"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Bookings"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "booking_id": "={{ $('Make the row').first().json.booking_id }}",
+            "status": "rejected"
+          },
+          "matchingColumns": [
+            "booking_id"
+          ],
+          "schema": [
+            {
+              "id": "booking_id",
+              "displayName": "booking_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {
+          "cellFormat": "RAW"
+        }
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": null,
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "id": "mark-as-booked",
+      "name": "Mark as booked",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        2420,
+        0
+      ],
+      "parameters": {
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "PUT-YOUR-SHEET-ID-HERE"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Bookings"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "booking_id": "={{ $('Make the row').first().json.booking_id }}",
+            "status": "booked"
+          },
+          "matchingColumns": [
+            "booking_id"
+          ],
+          "schema": [
+            {
+              "id": "booking_id",
+              "displayName": "booking_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {
+          "cellFormat": "RAW"
+        }
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": null,
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "id": "say-it-is-booked",
+      "name": "Say it is booked",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        2640,
+        0
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, code: 'ok', message: $('Who was first?').first().json.message, data: { date: $('Make the row').first().json.date, start_time: $('Make the row').first().json.start_time } }) }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "write-the-email",
+      "name": "Write the email",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2860,
+        -100
+      ],
+      "parameters": {
+        "jsCode": "// Reads the Settings tab and checks every value.\nconst DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];\nconst TEXT_SETTINGS = ['business_name', 'service_name', 'timezone', 'staff_email', 'manager_email', 'owner_email',\n  'demo_mode', 'confirm_text', 'reminder_text', 'book_again_text'];\nconst NUMBER_SETTINGS = ['slot_minutes', 'min_notice_hours', 'max_days_ahead', 'staff_reminder_hours', 'manager_alert_hours'];\n\nfunction splitList(text) {\n  return String(text || '').split(',').map((part) => part.trim()).filter(Boolean);\n}\n\nfunction readTime(text) {\n  const m = /^(\\d{1,2}):(\\d{2})(?::\\d{2})?\\s*(am|pm)?$/i.exec(String(text).trim());\n  if (!m) return null;\n  let hour = Number(m[1]);\n  if (m[3]) hour = (hour % 12) + (m[3].toLowerCase() === 'pm' ? 12 : 0);\n  if (hour > 23 || Number(m[2]) > 59) return null;\n  return String(hour).padStart(2, '0') + ':' + m[2];\n}\n\nfunction parseSettings(rows) {\n  const raw = {};\n  for (const row of rows) {\n    if (row && row.setting) raw[String(row.setting).trim()] = String(row.value ?? '').trim();\n  }\n  const need = (name) => {\n    if (!raw[name]) throw new Error(`Setting ${name} is missing`);\n    return raw[name];\n  };\n  const settings = {};\n  for (const name of TEXT_SETTINGS) settings[name] = need(name);\n  for (const name of NUMBER_SETTINGS) {\n    const value = Number(need(name));\n    if (!Number.isFinite(value) || value < 0 || (name === 'slot_minutes' && value < 5)) {\n      throw new Error(`Setting ${name} is not a correct number`);\n    }\n    settings[name] = value;\n  }\n  for (const name of ['open_time', 'close_time']) {\n    settings[name] = readTime(need(name));\n    if (!settings[name]) throw new Error(`Setting ${name} is not a time like 09:00`);\n  }\n  settings.open_days = splitList(need('open_days')).map((day) => {\n    const name = day.slice(0, 1).toUpperCase() + day.slice(1, 3).toLowerCase();\n    if (!DAY_NAMES.includes(name)) throw new Error(`Setting open_days has an unknown day: ${day}`);\n    return name;\n  });\n  settings.demo_mode = settings.demo_mode.toLowerCase() !== 'no';\n  settings.closed_dates = splitList(raw.closed_dates);\n  settings.allowed_emails = splitList(raw.allowed_emails).map((email) => email.toLowerCase());\n  return settings;\n}\n\nif (typeof module !== 'undefined') module.exports = { DAY_NAMES, parseSettings };\n\n// Builds the emails. Customer text is always shown as plain text.\nfunction escapeHtml(text) {\n  return String(text ?? '').replace(/[&<>\"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;', \"'\": '&#39;' }[c]));\n}\n\nfunction formatWhen(date, time) {\n  const day = new Date(`${date}T00:00:00Z`);\n  const part = (options) => new Intl.DateTimeFormat('en-GB', { ...options, timeZone: 'UTC' }).format(day);\n  const [hour, minute] = time.split(':').map(Number);\n  const clockText = `${hour % 12 || 12}:${String(minute).padStart(2, '0')} ${hour < 12 ? 'AM' : 'PM'}`;\n  return `${part({ weekday: 'long' })}, ${day.getUTCDate()} ${part({ month: 'long' })} at ${clockText}`;\n}\n\nfunction emailPage(settings, lines, button) {\n  const paragraphs = lines.map((line) => `<p style=\"margin:0 0 14px\">${line}</p>`).join('');\n  const link = button\n    ? `<p style=\"margin:22px 0\"><a href=\"${escapeHtml(button.url)}\" style=\"background:#0f5c55;color:#ffffff;padding:12px 20px;border-radius:6px;text-decoration:none\">${escapeHtml(button.text)}</a></p>`\n    : '';\n  return `<div style=\"font-family:Arial,sans-serif;font-size:16px;line-height:1.5;color:#1c2b2a;max-width:520px\">${paragraphs}${link}`\n    + `<p style=\"margin:26px 0 0;font-size:13px;color:#5d6b69\">${escapeHtml(settings.business_name)}</p></div>`;\n}\n\nfunction buildEmail(kind, settings, booking, task, links) {\n  const name = escapeHtml(booking.customer_name);\n  const service = escapeHtml(settings.service_name);\n  const business = escapeHtml(settings.business_name);\n  const when = formatWhen(booking.date, booking.start_time);\n  if (kind === 'booking_received') {\n    return {\n      to: booking.email,\n      subject: `Your booking at ${settings.business_name}: ${when}`,\n      html: emailPage(settings, [\n        `Hi ${name},`,\n        `Your ${service} at ${business} is booked for <strong>${when}</strong>.`,\n        escapeHtml(settings.confirm_text),\n      ], { url: `${links.site}/customer.html#t=${booking.customer_token}`, text: 'Confirm or cancel' }),\n    };\n  }\n  throw new Error(`Unknown email: ${kind}`);\n}\n\nif (typeof module !== 'undefined') module.exports = { buildEmail, formatWhen, escapeHtml };\n\n// ---- This workflow ----\nconst settings = parseSettings($('Read Settings').all().map((i) => i.json));\nconst booking = $('Make the row').first().json;\nconst email = buildEmail('booking_received', settings, booking, null, { site: 'https://mobeennisar5-boop.github.io/booking-followup-automation' });\nreturn [{ json: { ...email, from_name: settings.business_name } }];"
+      }
+    },
+    {
+      "id": "mark-email-as-sending",
+      "name": "Mark email as sending",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        3080,
+        -100
+      ],
+      "parameters": {
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "PUT-YOUR-SHEET-ID-HERE"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Bookings"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "booking_id": "={{ $('Make the row').first().json.booking_id }}",
+            "confirmation_sent": "sending"
+          },
+          "matchingColumns": [
+            "booking_id"
+          ],
+          "schema": [
+            {
+              "id": "booking_id",
+              "displayName": "booking_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "confirmation_sent",
+              "displayName": "confirmation_sent",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {
+          "cellFormat": "RAW"
+        }
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": null,
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "id": "send-the-email",
+      "name": "Send the email",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        3300,
+        -100
+      ],
+      "parameters": {
+        "sendTo": "={{ $('Write the email').first().json.to }}",
+        "subject": "={{ $('Write the email').first().json.subject }}",
+        "emailType": "html",
+        "message": "={{ $('Write the email').first().json.html }}",
+        "options": {
+          "appendAttribution": false,
+          "senderName": "={{ $('Write the email').first().json.from_name }}"
+        }
+      },
+      "credentials": {
+        "gmailOAuth2": {
+          "id": null,
+          "name": "Gmail account"
+        }
+      },
+      "webhookId": "booking-followup-mail-02"
+    },
+    {
+      "id": "save-the-sent-time",
+      "name": "Save the sent time",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        3520,
+        -100
+      ],
+      "parameters": {
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "PUT-YOUR-SHEET-ID-HERE"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Bookings"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "booking_id": "={{ $('Make the row').first().json.booking_id }}",
+            "confirmation_sent": "={{ $now.setZone($('Check the request').first().json.timezone).toFormat('yyyy-MM-dd HH:mm') }}"
+          },
+          "matchingColumns": [
+            "booking_id"
+          ],
+          "schema": [
+            {
+              "id": "booking_id",
+              "displayName": "booking_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "confirmation_sent",
+              "displayName": "confirmation_sent",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {
+          "cellFormat": "RAW"
+        }
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": null,
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "id": "write-the-calendar-event",
+      "name": "Write the Calendar event",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2860,
+        120
+      ],
+      "parameters": {
+        "jsCode": "// Reads the Settings tab and checks every value.\nconst DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];\nconst TEXT_SETTINGS = ['business_name', 'service_name', 'timezone', 'staff_email', 'manager_email', 'owner_email',\n  'demo_mode', 'confirm_text', 'reminder_text', 'book_again_text'];\nconst NUMBER_SETTINGS = ['slot_minutes', 'min_notice_hours', 'max_days_ahead', 'staff_reminder_hours', 'manager_alert_hours'];\n\nfunction splitList(text) {\n  return String(text || '').split(',').map((part) => part.trim()).filter(Boolean);\n}\n\nfunction readTime(text) {\n  const m = /^(\\d{1,2}):(\\d{2})(?::\\d{2})?\\s*(am|pm)?$/i.exec(String(text).trim());\n  if (!m) return null;\n  let hour = Number(m[1]);\n  if (m[3]) hour = (hour % 12) + (m[3].toLowerCase() === 'pm' ? 12 : 0);\n  if (hour > 23 || Number(m[2]) > 59) return null;\n  return String(hour).padStart(2, '0') + ':' + m[2];\n}\n\nfunction parseSettings(rows) {\n  const raw = {};\n  for (const row of rows) {\n    if (row && row.setting) raw[String(row.setting).trim()] = String(row.value ?? '').trim();\n  }\n  const need = (name) => {\n    if (!raw[name]) throw new Error(`Setting ${name} is missing`);\n    return raw[name];\n  };\n  const settings = {};\n  for (const name of TEXT_SETTINGS) settings[name] = need(name);\n  for (const name of NUMBER_SETTINGS) {\n    const value = Number(need(name));\n    if (!Number.isFinite(value) || value < 0 || (name === 'slot_minutes' && value < 5)) {\n      throw new Error(`Setting ${name} is not a correct number`);\n    }\n    settings[name] = value;\n  }\n  for (const name of ['open_time', 'close_time']) {\n    settings[name] = readTime(need(name));\n    if (!settings[name]) throw new Error(`Setting ${name} is not a time like 09:00`);\n  }\n  settings.open_days = splitList(need('open_days')).map((day) => {\n    const name = day.slice(0, 1).toUpperCase() + day.slice(1, 3).toLowerCase();\n    if (!DAY_NAMES.includes(name)) throw new Error(`Setting open_days has an unknown day: ${day}`);\n    return name;\n  });\n  settings.demo_mode = settings.demo_mode.toLowerCase() !== 'no';\n  settings.closed_dates = splitList(raw.closed_dates);\n  settings.allowed_emails = splitList(raw.allowed_emails).map((email) => email.toLowerCase());\n  return settings;\n}\n\nif (typeof module !== 'undefined') module.exports = { DAY_NAMES, parseSettings };\n\n// ---- This workflow ----\nconst settings = parseSettings($('Read Settings').all().map((i) => i.json));\nconst b = $('Make the row').first().json;\nconst start = DateTime.fromFormat(b.date + ' ' + b.start_time, 'yyyy-MM-dd HH:mm', { zone: settings.timezone });\nreturn [{ json: {\n  start: start.toISO(), end: start.plus({ minutes: settings.slot_minutes }).toISO(),\n  title: settings.service_name + ': ' + b.customer_name, details: 'Phone: ' + b.phone + '\\nBooking: ' + b.booking_id,\n} }];"
+      }
+    },
+    {
+      "id": "add-to-calendar",
+      "name": "Add to Calendar",
+      "type": "n8n-nodes-base.googleCalendar",
+      "typeVersion": 1.3,
+      "position": [
+        3080,
+        120
+      ],
+      "parameters": {
+        "calendar": {
+          "__rl": true,
+          "mode": "list",
+          "value": "primary",
+          "cachedResultName": "Main calendar"
+        },
+        "start": "={{ $json.start }}",
+        "end": "={{ $json.end }}",
+        "additionalFields": {
+          "summary": "={{ $json.title }}",
+          "description": "={{ $json.details }}"
+        }
+      },
+      "credentials": {
+        "googleCalendarOAuth2Api": {
+          "id": null,
+          "name": "Google Calendar account"
+        }
+      }
+    },
+    {
+      "id": "save-the-calendar-id",
+      "name": "Save the Calendar ID",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        3300,
+        120
+      ],
+      "parameters": {
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "PUT-YOUR-SHEET-ID-HERE"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Bookings"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "booking_id": "={{ $('Make the row').first().json.booking_id }}",
+            "calendar_event_id": "={{ $json.id }}"
+          },
+          "matchingColumns": [
+            "booking_id"
+          ],
+          "schema": [
+            {
+              "id": "booking_id",
+              "displayName": "booking_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "calendar_event_id",
+              "displayName": "calendar_event_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {
+          "cellFormat": "RAW"
+        }
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": null,
+          "name": "Google Sheets account"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Customer presses Book": {
+      "main": [
+        [
+          {
+            "node": "Read Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Settings": {
+      "main": [
+        [
+          {
+            "node": "Read Bookings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Bookings": {
+      "main": [
+        [
+          {
+            "node": "Check the request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check the request": {
+      "main": [
+        [
+          {
+            "node": "Request is fine?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Request is fine?": {
+      "main": [
+        [
+          {
+            "node": "Make random codes",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Say what is wrong",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Make random codes": {
+      "main": [
+        [
+          {
+            "node": "Make the row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Make the row": {
+      "main": [
+        [
+          {
+            "node": "Save the row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save the row": {
+      "main": [
+        [
+          {
+            "node": "Read Bookings again",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Bookings again": {
+      "main": [
+        [
+          {
+            "node": "Who was first?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Who was first?": {
+      "main": [
+        [
+          {
+            "node": "Did this one win?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Did this one win?": {
+      "main": [
+        [
+          {
+            "node": "Mark as booked",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Say time was taken",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Say time was taken": {
+      "main": [
+        [
+          {
+            "node": "Mark as rejected",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark as booked": {
+      "main": [
+        [
+          {
+            "node": "Say it is booked",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Say it is booked": {
+      "main": [
+        [
+          {
+            "node": "Write the email",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Write the Calendar event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write the email": {
+      "main": [
+        [
+          {
+            "node": "Mark email as sending",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark email as sending": {
+      "main": [
+        [
+          {
+            "node": "Send the email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send the email": {
+      "main": [
+        [
+          {
+            "node": "Save the sent time",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write the Calendar event": {
+      "main": [
+        [
+          {
+            "node": "Add to Calendar",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Add to Calendar": {
+      "main": [
+        [
+          {
+            "node": "Save the Calendar ID",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Karachi"
+  },
+  "pinData": {}
+}

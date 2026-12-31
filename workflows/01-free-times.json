@@ -1,0 +1,182 @@
+{
+  "name": "01 Free times",
+  "nodes": [
+    {
+      "id": "note-60-20",
+      "name": "Note -60 20",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -60,
+        20
+      ],
+      "parameters": {
+        "content": "## 01 Free times\nThe booking page asks which times are free.\nNothing is saved or changed here.",
+        "width": 420,
+        "height": 130
+      }
+    },
+    {
+      "id": "page-asks-for-times",
+      "name": "Page asks for times",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        200
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "free-times",
+        "responseMode": "responseNode",
+        "options": {
+          "allowedOrigins": "https://mobeennisar5-boop.github.io"
+        }
+      },
+      "webhookId": "booking-followup-free-times"
+    },
+    {
+      "id": "read-settings",
+      "name": "Read Settings",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        220,
+        200
+      ],
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "PUT-YOUR-SHEET-ID-HERE"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Settings"
+        },
+        "options": {}
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": null,
+          "name": "Google Sheets account"
+        }
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "id": "read-bookings",
+      "name": "Read Bookings",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        440,
+        200
+      ],
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "PUT-YOUR-SHEET-ID-HERE"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Bookings"
+        },
+        "options": {}
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": null,
+          "name": "Google Sheets account"
+        }
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "id": "find-free-times",
+      "name": "Find free times",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        200
+      ],
+      "parameters": {
+        "jsCode": "// Reads the Settings tab and checks every value.\nconst DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];\nconst TEXT_SETTINGS = ['business_name', 'service_name', 'timezone', 'staff_email', 'manager_email', 'owner_email',\n  'demo_mode', 'confirm_text', 'reminder_text', 'book_again_text'];\nconst NUMBER_SETTINGS = ['slot_minutes', 'min_notice_hours', 'max_days_ahead', 'staff_reminder_hours', 'manager_alert_hours'];\n\nfunction splitList(text) {\n  return String(text || '').split(',').map((part) => part.trim()).filter(Boolean);\n}\n\nfunction readTime(text) {\n  const m = /^(\\d{1,2}):(\\d{2})(?::\\d{2})?\\s*(am|pm)?$/i.exec(String(text).trim());\n  if (!m) return null;\n  let hour = Number(m[1]);\n  if (m[3]) hour = (hour % 12) + (m[3].toLowerCase() === 'pm' ? 12 : 0);\n  if (hour > 23 || Number(m[2]) > 59) return null;\n  return String(hour).padStart(2, '0') + ':' + m[2];\n}\n\nfunction parseSettings(rows) {\n  const raw = {};\n  for (const row of rows) {\n    if (row && row.setting) raw[String(row.setting).trim()] = String(row.value ?? '').trim();\n  }\n  const need = (name) => {\n    if (!raw[name]) throw new Error(`Setting ${name} is missing`);\n    return raw[name];\n  };\n  const settings = {};\n  for (const name of TEXT_SETTINGS) settings[name] = need(name);\n  for (const name of NUMBER_SETTINGS) {\n    const value = Number(need(name));\n    if (!Number.isFinite(value) || value < 0 || (name === 'slot_minutes' && value < 5)) {\n      throw new Error(`Setting ${name} is not a correct number`);\n    }\n    settings[name] = value;\n  }\n  for (const name of ['open_time', 'close_time']) {\n    settings[name] = readTime(need(name));\n    if (!settings[name]) throw new Error(`Setting ${name} is not a time like 09:00`);\n  }\n  settings.open_days = splitList(need('open_days')).map((day) => {\n    const name = day.slice(0, 1).toUpperCase() + day.slice(1, 3).toLowerCase();\n    if (!DAY_NAMES.includes(name)) throw new Error(`Setting open_days has an unknown day: ${day}`);\n    return name;\n  });\n  settings.demo_mode = settings.demo_mode.toLowerCase() !== 'no';\n  settings.closed_dates = splitList(raw.closed_dates);\n  settings.allowed_emails = splitList(raw.allowed_emails).map((email) => email.toLowerCase());\n  return settings;\n}\n\nif (typeof module !== 'undefined') module.exports = { DAY_NAMES, parseSettings };\n\n// Free times, booking checks and the \"who was first\" check.\n// All dates and times are local to the business, written like 2027-01-11 10:30.\nif (typeof require === 'function' && typeof DAY_NAMES === 'undefined') {\n  globalThis.DAY_NAMES = require('./settings.js').DAY_NAMES;\n}\nconst HOLDS_A_TIME = ['checking', 'booked', 'confirmed'];\n\nfunction toMinutes(local) {\n  const m = /^(\\d{4})-(\\d{2})-(\\d{2})(?: (\\d{2}):(\\d{2}))?$/.exec(String(local || ''));\n  if (!m) return null;\n  const date = new Date(Date.UTC(m[1], m[2] - 1, m[3], m[4] || 0, m[5] || 0));\n  if (date.getUTCMonth() !== m[2] - 1 || date.getUTCDate() !== Number(m[3])) return null;\n  return date.getTime() / 60000;\n}\n\nfunction clock(minutes) {\n  return String(Math.floor(minutes / 60)).padStart(2, '0') + ':' + String(minutes % 60).padStart(2, '0');\n}\n\nfunction isOpenDate(settings, date, now) {\n  const day = toMinutes(date);\n  if (day === null) return false;\n  const daysAhead = (day - toMinutes(String(now).slice(0, 10))) / 1440;\n  return daysAhead >= 0 && daysAhead <= settings.max_days_ahead\n    && settings.open_days.includes(DAY_NAMES[new Date(day * 60000).getUTCDay()])\n    && !settings.closed_dates.includes(date);\n}\n\nfunction bookingDates(settings, now) {\n  const today = toMinutes(String(now).slice(0, 10));\n  const dates = [];\n  for (let i = 0; i <= settings.max_days_ahead; i++) {\n    const date = new Date((today + i * 1440) * 60000).toISOString().slice(0, 10);\n    if (isOpenDate(settings, date, now)) dates.push(date);\n  }\n  return dates;\n}\n\n// Two times clash when they are closer together than one appointment.\nfunction clashes(settings, booking, date, time) {\n  return HOLDS_A_TIME.includes(booking.status) && booking.date === date\n    && Math.abs(toMinutes(`${date} ${booking.start_time}`) - toMinutes(`${date} ${time}`)) < settings.slot_minutes;\n}\n\nfunction possibleTimes(settings, date, now) {\n  if (!isOpenDate(settings, date, now)) return [];\n  const [open, close] = [settings.open_time, settings.close_time].map((t) => toMinutes(`2000-01-01 ${t}`) - toMinutes('2000-01-01'));\n  const earliest = toMinutes(now) + settings.min_notice_hours * 60;\n  const times = [];\n  for (let t = open; t + settings.slot_minutes <= close; t += settings.slot_minutes) {\n    if (toMinutes(date) + t >= earliest) times.push(clock(t));\n  }\n  return times;\n}\n\nfunction freeTimes(settings, bookings, date, now) {\n  return possibleTimes(settings, date, now).filter((time) => !bookings.some((b) => clashes(settings, b, date, time)));\n}\n\nfunction isAllowedEmail(settings, email) {\n  if (!settings.demo_mode) return true;\n  const plain = email.replace(/\\+[^@]*@/, '@');\n  return settings.allowed_emails.includes(email) || settings.allowed_emails.includes(plain);\n}\n\nfunction validateBooking(input, settings, bookings, now) {\n  const text = (name) => String((input && input[name]) ?? '').trim();\n  const clean = {\n    customer_name: text('customer_name'), email: text('email').toLowerCase(), phone: text('phone'),\n    date: text('date'), start_time: text('start_time'),\n  };\n  const no = (code, message) => ({ ok: false, code, message });\n  const digits = clean.phone.replace(/[\\s()+-]/g, '');\n\n  if (!clean.customer_name || clean.customer_name.length > 80) return no('bad_name', 'Please write your name.');\n  if (!/^[^\\s@,]+@[^\\s@,]+\\.[^\\s@,]+$/.test(clean.email) || clean.email.length > 120) return no('bad_email', 'Please check your email address.');\n  if (!/^\\d{7,15}$/.test(digits)) return no('bad_phone', 'Please check your phone number.');\n  if (!isAllowedEmail(settings, clean.email)) return no('not_allowed', 'This is a demo, so only test emails can book.');\n\n  const clash = bookings.find((b) => clashes(settings, b, clean.date, clean.start_time));\n  if (clash && String(clash.email).toLowerCase() === clean.email) return no('already_yours', 'You already have this time.');\n  if (clash) return no('taken', 'Someone just took this time. Please pick another one.');\n  if (!possibleTimes(settings, clean.date, now).includes(clean.start_time)) return no('bad_time', 'This time is not available. Please pick another one.');\n\n  const future = bookings.filter((b) => HOLDS_A_TIME.includes(b.status)\n    && String(b.email).toLowerCase() === clean.email && toMinutes(`${b.date} ${b.start_time}`) > toMinutes(now));\n  if (future.length >= 3) return no('too_many', 'You already have three bookings. Please cancel one first.');\n\n  return { ok: true, code: 'ok', message: '', clean: { ...clean, phone: digits } };\n}\n\n// Run after the row is saved. The first row in the Sheet for a time wins it.\nfunction pickWinner(bookings, bookingId) {\n  const mine = bookings.find((b) => b.booking_id === bookingId);\n  if (!mine) return 'missing';\n  const first = bookings.find((b) => HOLDS_A_TIME.includes(b.status) && b.date === mine.date && b.start_time === mine.start_time);\n  return first === mine ? 'won' : 'lost';\n}\n\nif (typeof module !== 'undefined') module.exports = { freeTimes, bookingDates, validateBooking, pickWinner, toMinutes };\n\n// ---- This workflow ----\nconst settings = parseSettings($('Read Settings').all().map((i) => i.json));\nconst bookings = $('Read Bookings').all().map((i) => i.json).filter((b) => b.booking_id);\nconst now = $now.setZone(settings.timezone).toFormat('yyyy-MM-dd HH:mm');\nconst asked = String($('Page asks for times').first().json.body?.date || '');\nconst dates = bookingDates(settings, now);\nconst date = asked || dates.find((d) => freeTimes(settings, bookings, d, now).length) || dates[0] || '';\nreturn [{ json: { ok: true, code: 'ok', message: '', data: {\n  business_name: settings.business_name, service_name: settings.service_name, slot_minutes: settings.slot_minutes,\n  dates, date, times: freeTimes(settings, bookings, date, now),\n} } }];"
+      }
+    },
+    {
+      "id": "send-times-to-page",
+      "name": "Send times to page",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        880,
+        200
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json) }}",
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "Page asks for times": {
+      "main": [
+        [
+          {
+            "node": "Read Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Settings": {
+      "main": [
+        [
+          {
+            "node": "Read Bookings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Bookings": {
+      "main": [
+        [
+          {
+            "node": "Find free times",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find free times": {
+      "main": [
+        [
+          {
+            "node": "Send times to page",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Karachi"
+  },
+  "pinData": {}
+}
