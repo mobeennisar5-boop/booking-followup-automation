@@ -79,6 +79,7 @@ const date = asked || dates.find((d) => freeTimes(settings, bookings, d, now).le
 return [{ json: { ok: true, code: 'ok', message: '', data: {
   business_name: settings.business_name, service_name: settings.service_name, slot_minutes: settings.slot_minutes,
   dates, date, times: freeTimes(settings, bookings, date, now),
+  times_by_date: Object.fromEntries(dates.map((d) => [d, freeTimes(settings, bookings, d, now)])),
 } } }];`),
     answer('Send times to page', [880, 200], '={{ JSON.stringify($json) }}'),
   ], [
