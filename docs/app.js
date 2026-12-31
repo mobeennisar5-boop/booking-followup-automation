@@ -35,35 +35,62 @@ function clock(time) {
 
 const picked = (name) => document.querySelector(`input[name="${name}"]:checked`)?.value || '';
 
-function option(name, value, lines, checked) {
+function option(name, value, text, spoken, place) {
   const label = document.createElement('label');
-  label.className = 'option';
+  label.className = 'option arrive';
+  label.style.setProperty('--i', place);
   const input = document.createElement('input');
-  Object.assign(input, { type: 'radio', name, value, checked });
+  Object.assign(input, { type: 'radio', name, value });
+  input.setAttribute('aria-label', spoken);
   const face = document.createElement('span');
-  lines.forEach(([tag, text]) => {
-    const line = document.createElement(tag);
-    line.textContent = text;
-    line.style.display = tag === 'i' ? 'block' : '';
-    line.style.fontStyle = 'normal';
-    face.append(line);
-  });
+  face.textContent = text;
   label.append(input, face);
   return label;
+}
+
+const blanks = (count) => Array.from({ length: count }, () => Object.assign(document.createElement('span'), { className: 'blank' }));
+
+// Writes a value on the card, with a short "being written" move when it is new.
+function write(id, text) {
+  const line = $(id);
+  if (line.textContent === text) return;
+  line.textContent = text;
+  line.classList.remove('write');
+  void line.offsetWidth; // lets the same animation start again
+  if (text && id !== 'card-name') line.classList.add('write');
 }
 
 function fillCard() {
   const date = picked('date');
   const time = picked('start_time');
-  $('card-day').textContent = date ? longDay(date) : '';
-  $('card-time').textContent = time ? clock(time) : '';
-  $('card-name').textContent = $('customer_name').value.trim();
+  write('card-day', date ? longDay(date) : '');
+  write('card-time', time ? clock(time) : '');
+  write('card-name', $('customer_name').value.trim());
+}
+
+// Full weeks from Monday to Sunday. Days that cannot be booked are plain numbers.
+function showDays(dates) {
+  const DAY = 86400000;
+  const first = Date.parse(`${dates[0]}T00:00:00Z`);
+  const last = Date.parse(`${dates[dates.length - 1]}T00:00:00Z`);
+  const weekday = (moment) => (new Date(moment).getUTCDay() + 6) % 7; // Monday is 0
+  const cells = [];
+  for (let moment = first - weekday(first) * DAY; moment <= last + (6 - weekday(last)) * DAY; moment += DAY) {
+    const date = new Date(moment).toISOString().slice(0, 10);
+    const number = String(Number(date.slice(8)));
+    if (dates.includes(date)) cells.push(option('date', date, number, longDay(date), cells.length));
+    else {
+      const cell = Object.assign(document.createElement('span'), { className: 'off', textContent: number });
+      cell.setAttribute('aria-hidden', 'true');
+      cells.push(cell);
+    }
+  }
+  $('days').replaceChildren(...cells);
 }
 
 function showTimes(times) {
-  $('times').replaceChildren(...times.map((time) => option('start_time', time, [['i', clock(time)]], false)));
-  $('times-hint').hidden = times.length > 0;
-  $('times-hint').textContent = times.length ? '' : 'No free time on this day. Please pick another day.';
+  $('times').replaceChildren(...times.map((time, place) => option('start_time', time, clock(time), clock(time), place)));
+  $('times-hint').textContent = times.length ? `${times.length} free` : 'No free time. Please pick another day.';
   fillCard();
 }
 
@@ -75,8 +102,8 @@ function offline(isOffline) {
 async function load(date) {
   asked += 1;
   const mine = asked;
-  $('times').replaceChildren();
-  $('times-hint').hidden = false;
+  $('times').replaceChildren(...blanks(16));
+  if (!shownDates) $('days').replaceChildren(...blanks(21));
   $('times-hint').textContent = 'Loading free times…';
   fillCard();
   try {
@@ -89,9 +116,7 @@ async function load(date) {
     // Redraw the days only when they changed, so the keyboard stays where it was.
     if (shownDates !== dates.join()) {
       shownDates = dates.join();
-      $('days').replaceChildren(...dates.map((day) => option('date', day, [
-        ['i', part(day, { weekday: 'short' })], ['b', String(Number(day.slice(8)))], ['i', part(day, { month: 'short' })],
-      ], false)));
+      showDays(dates);
     }
     document.querySelectorAll('input[name="date"]').forEach((input) => { input.checked = input.value === answer.data.date; });
     offline(false);
@@ -129,6 +154,7 @@ function booked(isBooked) {
   $('stamp').hidden = !isBooked;
   $('book').hidden = isBooked;
   $('again').hidden = !isBooked;
+  $('card').classList.toggle('hit', isBooked);
   document.querySelectorAll('fieldset').forEach((set) => { set.disabled = isBooked; });
 }
 
