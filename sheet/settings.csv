@@ -1,0 +1,21 @@
+setting,value,what_it_does
+business_name,Demo Business,Shown on the page and in every email
+service_name,Consultation,Shown on the page and in every email
+slot_minutes,30,Length of each appointment in minutes
+open_days,"Mon, Tue, Wed, Thu, Fri, Sat",Days when booking is possible
+open_time,09:00,First appointment time
+close_time,17:00,Closing time
+closed_dates,,"Holidays like 2027-02-05, with commas between dates"
+timezone,Asia/Karachi,Used for every date and time
+min_notice_hours,2,Customers cannot book closer than this
+max_days_ahead,14,How many days ahead customers can book
+staff_email,staff@example.com,Gets follow-up tasks
+manager_email,manager@example.com,Gets an alert when staff forget
+owner_email,owner@example.com,Gets the Monday report
+staff_reminder_hours,24,Hours after the task is created
+manager_alert_hours,48,Hours after the task is created
+demo_mode,yes,yes = only allowed emails can book
+allowed_emails,you@example.com,"Also allows plus versions, like name+test1@gmail.com"
+confirm_text,"Please confirm your appointment, or cancel it if you cannot come.",Line in the first email
+reminder_text,This is a reminder of your appointment.,Line in the reminder email
+book_again_text,We missed you today. You are welcome to book a new time.,Line in the book-again email

@@ -1,0 +1,1 @@
+booking_id,created_at,customer_name,email,phone,date,start_time,status,attendance,attendance_at,customer_token,calendar_event_id,confirmation_sent,reminder_sent,book_again_sent
