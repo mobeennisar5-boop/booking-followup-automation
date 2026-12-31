@@ -1,0 +1,82 @@
+@font-face {
+  font-family: 'Schibsted Grotesk';
+  src: url('fonts/schibsted-grotesk.woff2') format('woff2');
+  font-weight: 400 900;
+  font-display: swap;
+}
+:root {
+  --page: #e9efee;
+  --sheet: #fbfdfc;
+  --ink: #14302d;
+  --soft: #4b625f;
+  --line: #b9c8c5;
+  --teal: #0f5c55;
+  --card: #ffd95a;
+  --card-line: #a27f00;
+  --bad: #a3261b;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  margin: 0;
+  background: var(--page);
+  color: var(--ink);
+  font: 400 1.0625rem/1.5 'Schibsted Grotesk', 'Segoe UI', sans-serif;
+}
+a { color: var(--teal); }
+:focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; }
+.notice { background: var(--ink); color: #fff; padding: .7rem 1.25rem; font-size: .95rem; }
+.notice p { max-width: 63.5rem; margin: 0 auto; }
+.notice a { color: #fff; }
+.wrap { max-width: 66rem; margin: 0 auto; padding: clamp(1.75rem, 5vw, 3.5rem) 1.25rem 4rem; }
+h1 { font-size: clamp(2rem, 6vw, 3.25rem); line-height: 1.04; letter-spacing: -.03em; font-weight: 750; margin: 0; max-width: 16ch; text-wrap: balance; }
+.lead { margin: .8rem 0 0; color: var(--soft); max-width: 48ch; }
+.booking { display: grid; grid-template-columns: minmax(0, 1fr) 21rem; gap: 2.5rem 3rem; margin-top: 2.5rem; align-items: start; }
+fieldset { border: 0; border-top: 2px solid var(--ink); margin: 0 0 2.25rem; padding: 0; min-width: 0; }
+legend { padding: 0 .75rem 0 0; font-size: 1.25rem; font-weight: 700; }
+.options { display: grid; gap: .5rem; margin-top: 1rem; }
+.days { grid-template-columns: repeat(auto-fill, minmax(5.4rem, 1fr)); }
+.times { grid-template-columns: repeat(auto-fill, minmax(6.4rem, 1fr)); }
+.option { position: relative; display: block; }
+.option input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.option span { display: block; background: var(--sheet); border: 1px solid var(--line); border-radius: 4px; padding: .6rem .4rem; text-align: center; }
+.days span { padding: .5rem .4rem .6rem; line-height: 1.2; font-size: .9rem; color: var(--soft); }
+.days b { display: block; font-size: 1.6rem; font-weight: 700; color: var(--ink); }
+.option input:hover + span { border-color: var(--teal); }
+.option input:checked + span { background: var(--card); border-color: var(--ink); color: var(--ink); font-weight: 650; box-shadow: inset 0 0 0 1px var(--ink); }
+.option input:focus-visible + span { outline: 3px solid var(--ink); outline-offset: 2px; }
+.hint { margin: 1rem 0 0; color: var(--soft); }
+.fields { display: grid; gap: 1.1rem; margin-top: 1rem; max-width: 28rem; }
+.field label { display: block; font-weight: 600; margin-bottom: .3rem; }
+.field input { width: 100%; font: inherit; color: inherit; background: var(--sheet); border: 1px solid #6f8582; border-radius: 4px; padding: .7rem .8rem; }
+.field input[aria-invalid='true'] { border-color: var(--bad); box-shadow: inset 0 0 0 1px var(--bad); }
+.wrong { margin: .35rem 0 0; color: var(--bad); font-weight: 550; }
+/* The appointment card: the one loud thing on the page. */
+.card { position: sticky; top: 1.5rem; background: var(--card); border-radius: 4px; padding: 1.4rem 1.4rem 1.5rem; }
+.card h2 { margin: 0 0 .9rem; font-size: 1.25rem; line-height: 1.2; }
+.card dl { margin: 0; }
+.card dl div { border-bottom: 1px solid var(--card-line); padding: .55rem 0 .45rem; }
+.card dt { font-size: .875rem; }
+.card dd { margin: 0; min-height: 1.75rem; font-size: 1.15rem; font-weight: 700; line-height: 1.35; overflow-wrap: anywhere; }
+.button { display: block; width: 100%; margin-top: 1.25rem; font: inherit; font-weight: 700; color: #fff; background: var(--ink); border: 0; border-radius: 4px; padding: .9rem 1rem; cursor: pointer; text-align: center; text-decoration: none; }
+.button:hover { background: var(--teal); }
+.button[disabled] { background: #6b6233; cursor: wait; }
+.card .message { margin: 1rem 0 0; font-weight: 600; }
+.card .message:empty { display: none; }
+.stamp { display: inline-block; margin: 0 0 1rem; padding: .1rem .7rem .2rem; border: 3px solid var(--teal); border-radius: 4px; color: var(--teal); font-size: 2rem; line-height: 1.2; font-weight: 850; letter-spacing: -.02em; transform: rotate(-3deg); animation: stamp .22s ease-in; }
+@keyframes stamp { from { transform: rotate(-3deg) scale(1.7); opacity: 0; } }
+.offline { background: var(--sheet); border-left: 6px solid var(--bad); padding: 1.1rem 1.25rem; margin-top: 2rem; max-width: 40rem; }
+.offline h2 { margin: 0; font-size: 1.25rem; }
+.offline p { margin: .4rem 0 0; }
+.offline .button { width: auto; display: inline-block; }
+footer { border-top: 1px solid var(--line); margin-top: 3rem; padding-top: 1rem; color: var(--soft); font-size: .95rem; }
+.text { max-width: 42rem; }
+.text h2 { font-size: 1.4rem; line-height: 1.25; margin: 2.25rem 0 .5rem; }
+.text p, .text ul, .text ol { margin: .6rem 0; }
+.text li { margin: .35rem 0; }
+.text .button { width: auto; display: inline-block; }
+@media (max-width: 52rem) {
+  .booking { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .card { position: static; }
+}
+@media (prefers-reduced-motion: reduce) { .stamp { animation: none; } }

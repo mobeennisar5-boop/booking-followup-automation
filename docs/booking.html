@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="description" content="Demo booking page. Demo Business is not a real business.">
+<title>Book an appointment | Demo Business</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="notice"><p>This is a demo. The business is not real, and only the owner's test emails can book. <a href="index.html">About this project</a></p></div>
+<main class="wrap">
+  <h1>Pick a time that suits you</h1>
+  <p class="lead" id="lead">Choose a day and a time. You get an email as soon as it is booked.</p>
+  <noscript><div class="offline"><h2>This page needs JavaScript</h2><p>Turn on JavaScript in your browser, then open the page again.</p></div></noscript>
+  <div class="offline" id="offline" role="alert" hidden>
+    <h2>Demo is offline</h2>
+    <p>The computer that runs this demo is off right now. Please try again later.</p>
+    <button class="button" type="button" id="retry">Try again</button>
+  </div>
+  <form class="booking" id="form" novalidate hidden>
+    <div>
+      <fieldset>
+        <legend>Day</legend>
+        <div class="options days" id="days"></div>
+      </fieldset>
+      <fieldset>
+        <legend>Time</legend>
+        <p class="hint" id="times-hint" role="status">Loading free times…</p>
+        <div class="options times" id="times"></div>
+      </fieldset>
+      <fieldset id="details">
+        <legend>Your details</legend>
+        <div class="fields">
+          <div class="field"><label for="customer_name">Name</label><input id="customer_name" name="customer_name" autocomplete="name" maxlength="80" aria-describedby="customer_name-wrong"><p class="wrong" id="customer_name-wrong" hidden></p></div>
+          <div class="field"><label for="email">Email</label><input id="email" name="email" type="email" autocomplete="email" maxlength="120" aria-describedby="email-wrong"><p class="wrong" id="email-wrong" hidden></p></div>
+          <div class="field"><label for="phone">Phone</label><input id="phone" name="phone" type="tel" autocomplete="tel" maxlength="25" aria-describedby="phone-wrong"><p class="wrong" id="phone-wrong" hidden></p></div>
+        </div>
+      </fieldset>
+    </div>
+    <aside class="card" id="card" aria-label="Your appointment">
+      <p class="stamp" id="stamp" tabindex="-1" hidden>Booked</p>
+      <h2 id="card-title">Your appointment</h2>
+      <dl>
+        <div><dt>Day</dt><dd id="card-day"></dd></div>
+        <div><dt>Time</dt><dd id="card-time"></dd></div>
+        <div><dt>Name</dt><dd id="card-name"></dd></div>
+      </dl>
+      <p class="message" id="message" role="alert"></p>
+      <button class="button" id="book" type="submit">Book appointment</button>
+      <button class="button" id="again" type="button" hidden>Book another time</button>
+    </aside>
+  </form>
+  <footer>Your name, email and phone are used only for this demo booking. <a href="privacy.html">Privacy</a></footer>
+</main>
+<script src="config.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
