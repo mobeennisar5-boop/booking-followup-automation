@@ -1,0 +1,8 @@
+# Only /webhook/ may be reached from outside. The n8n login page stays private.
+on_http_request:
+  - expressions:
+      - "!req.url.path.startsWith('/webhook/')"
+    actions:
+      - type: deny
+        config:
+          status_code: 404
